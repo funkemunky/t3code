@@ -752,6 +752,7 @@ export type ProviderSettingsFormControl = "text" | "password" | "textarea" | "sw
 export interface ProviderSettingsFormOption {
   readonly value: string;
   readonly label: string;
+  readonly unavailableWhen?: { readonly field: string; readonly value: string } | undefined;
 }
 
 export interface ProviderSettingsFormAnnotation {
@@ -995,6 +996,26 @@ const antigravityGcpFieldVisibility = {
   values: ["oauth-business", "agent-platform"],
 } satisfies ProviderSettingsFormAnnotation["visibleWhen"];
 
+const ANTIGRAVITY_EXECUTOR_MODELS = [
+  { value: "", label: "Automatic" },
+  { value: "gemini-helium", label: "Helium" },
+  { value: "gemini-4-hydrogen", label: "Hydrogen" },
+  { value: "gemini-4-neon", label: "Neon" },
+  { value: "claude-sonnet-5-5", label: "Sonnet" },
+] as const satisfies ReadonlyArray<ProviderSettingsFormOption>;
+
+const ANTIGRAVITY_EXECUTOR_THINKING_LEVELS = [
+  { value: "", label: "Automatic" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  {
+    value: "xhigh",
+    label: "Extra High",
+    unavailableWhen: { field: "executorModel", value: "claude-sonnet-5-5" },
+  },
+] as const satisfies ReadonlyArray<ProviderSettingsFormOption>;
+
 export const AntigravitySettings = makeProviderSettingsSchema(
   {
     enabled: Schema.Boolean.pipe(
@@ -1056,6 +1077,32 @@ export const AntigravitySettings = makeProviderSettingsSchema(
         },
       }),
     ),
+    executorModel: Schema.optionalKey(
+      Schema.Literals(ANTIGRAVITY_EXECUTOR_MODELS.map((model) => model.value)),
+    ).pipe(
+      Schema.annotateKey({
+        title: "Executor model",
+        description: "The model that carries out Orchestrator tasks.",
+        providerSettingsForm: {
+          control: "select",
+          options: ANTIGRAVITY_EXECUTOR_MODELS,
+          clearWhenEmpty: "omit",
+        },
+      }),
+    ),
+    executorThinkingLevel: Schema.optionalKey(
+      Schema.Literals(ANTIGRAVITY_EXECUTOR_THINKING_LEVELS.map((level) => level.value)),
+    ).pipe(
+      Schema.annotateKey({
+        title: "Executor thinking level",
+        description: "Available levels depend on the executor model.",
+        providerSettingsForm: {
+          control: "select",
+          options: ANTIGRAVITY_EXECUTOR_THINKING_LEVELS,
+          clearWhenEmpty: "omit",
+        },
+      }),
+    ),
     binaryPath: TrimmedString.pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
@@ -1069,7 +1116,17 @@ export const AntigravitySettings = makeProviderSettingsSchema(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
-  { order: ["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"] },
+  {
+    order: [
+      "authMethod",
+      "apiKey",
+      "gcpProject",
+      "gcpLocation",
+      "executorModel",
+      "executorThinkingLevel",
+      "binaryPath",
+    ],
+  },
 );
 export type AntigravitySettings = typeof AntigravitySettings.Type;
 

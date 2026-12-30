@@ -13,7 +13,13 @@ import { ProviderModelPicker } from "./ProviderModelPicker";
 
 const instanceId = ProviderInstanceId.make("codex");
 
-function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig }) {
+function Picker({
+  keybindings = [],
+  antigravity = false,
+}: {
+  keybindings?: ResolvedKeybindingsConfig;
+  antigravity?: boolean;
+}) {
   const [model, setModel] = useState("original");
   return (
     <>
@@ -26,7 +32,7 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
         instanceEntries={deriveProviderInstanceEntries([
           {
             instanceId,
-            driver: ProviderDriverKind.make("codex"),
+            driver: ProviderDriverKind.make(antigravity ? "antigravity" : "codex"),
             enabled: true,
             installed: true,
             version: null,
@@ -46,6 +52,15 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
               [
                 { slug: "original", name: "Original model" },
                 { slug: "target", name: "Target model" },
+                ...(antigravity
+                  ? [
+                      { slug: "gemini-pro-orchestrator-neon", name: "Orchestrator · Gemini Neon" },
+                      {
+                        slug: "t3-orchestrator-claude-opus-5-5",
+                        name: "Orchestrator · Claude Opus 5.5",
+                      },
+                    ]
+                  : []),
               ],
             ],
           ])
@@ -56,6 +71,16 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
     </>
   );
 }
+
+it("selects a native Antigravity planner from the Orchestrator group", async () => {
+  await using screen = await render(<Picker antigravity />);
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
+  await page.getByRole("option", { name: /Orchestrator/ }).click();
+  await page.getByRole("option", { name: /Claude Opus 5.5/ }).click();
+  await expect
+    .element(screen.getByRole("status", { name: "Selected model" }))
+    .toHaveTextContent("t3-orchestrator-claude-opus-5-5");
+});
 
 it("keeps composition keys out of model selection and dismissal", async () => {
   await using screen = await render(<Picker />);

@@ -83,6 +83,10 @@ import {
   type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 
+import {
+  orchestratorSelection,
+  type NativeTurn,
+} from "../../provider/acp/AntigravityOrchestrator.ts";
 import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
@@ -132,11 +136,15 @@ function subagentModelSelection(
 export interface AntigravityAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly selfInvocation: SelfInvocation;
+  readonly executorSettings?: Parameters<typeof orchestratorSelection>[2];
   readonly environment?: NodeJS.ProcessEnv;
   readonly makeRuntime: (input: AntigravityAdapterRuntimeInput) => Effect.Effect<
     AcpSessionRuntime.AcpSessionRuntime["Service"] & {
       /** The log agy writes, when it joined a process that was started with another one. */
       readonly profileMcpLogFile?: string | undefined;
+      readonly runOrchestrator?: (
+        turn: NativeTurn,
+      ) => ReturnType<AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"]>;
     },
     EffectAcpErrors.AcpError | ProviderSetupError,
     Scope.Scope
@@ -198,6 +206,10 @@ export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterOptions & AntigravityFlavorServices,
 ): AcpAdapterFlavor {
   const { profileDirectory } = options;
+  const nativeTurns = new WeakMap<
+    AcpSessionRuntime.AcpSessionRuntime["Service"],
+    Pick<NativeTurn, "sessionId" | "planner" | "executor" | "preset" | "mode">
+  >();
   const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
     ...(cwd === null ? [] : [cwd]),
     ...extraRoots,
@@ -249,7 +261,8 @@ export function makeAntigravityAcpAdapterFlavor(
       let startupDone = false;
       let cancels = 0;
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
-      return {
+      let stopNative: Deferred.Deferred<void> | undefined;
+      const wrapped: typeof runtime = {
         ...runtime,
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
@@ -282,6 +295,36 @@ export function makeAntigravityAcpAdapterFlavor(
           payload: Parameters<typeof runtime.prompt>[0],
           promptOptions?: Parameters<typeof runtime.prompt>[1],
         ) {
+          const native = nativeTurns.get(wrapped);
+          if (native) {
+            if (!runtime.runOrchestrator || !projectUpdate || stopNative) {
+              return yield* new EffectAcpErrors.AcpTransportError({
+                detail: "Antigravity Orchestrator is unavailable or busy.",
+                cause: undefined,
+              });
+            }
+            const stop = yield* Deferred.make<void>();
+            stopNative = stop;
+            if (promptOptions?.dispatched)
+              yield* Deferred.succeed(promptOptions.dispatched, undefined);
+            return yield* runtime
+              .runOrchestrator({
+                ...native,
+                extraRoots: input.extraRoots ?? [],
+                prompt: payload.prompt,
+                update: projectUpdate,
+              })
+              .pipe(
+                Effect.raceFirst(
+                  Deferred.await(stop).pipe(Effect.as({ stopReason: "cancelled" as const })),
+                ),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    stopNative = undefined;
+                  }),
+                ),
+              );
+          }
           if (startupDone || profileDirectory === undefined || profileMcpLogFile === undefined) {
             reads.reset();
             return yield* prompt(payload, promptOptions);
@@ -339,6 +382,7 @@ export function makeAntigravityAcpAdapterFlavor(
           return yield* Fiber.join(sending);
         }),
         cancel: Effect.suspend(() => {
+          if (stopNative) return Deferred.succeed(stopNative, undefined).pipe(Effect.asVoid);
           cancels += 1;
           return stopProfileMcpWait === undefined
             ? Effect.void
@@ -396,7 +440,8 @@ export function makeAntigravityAcpAdapterFlavor(
               }) ?? Effect.void,
           ),
         ),
-      } satisfies typeof runtime;
+      };
+      return wrapped;
     },
     Effect.mapError((cause): EffectAcpErrors.AcpError =>
       cause._tag === "ProviderSetupError"
@@ -478,10 +523,40 @@ export function makeAntigravityAcpAdapterFlavor(
     steersWithPrompt: antigravitySteersWithPrompt,
     promptSteerBoundary: createAntigravityPromptSteerBoundary,
     ...(options.onSessionEvent === undefined ? {} : { onSessionEvent: options.onSessionEvent }),
+    ownedModelOptionIds: ["thought_level", "thinking_level"],
     applyModelSelection: Effect.fn("AntigravityAdapter.applyModelSelection")(function* ({
       runtime,
       modelSelection,
+      startResult,
+      runtimePolicy,
     }) {
+      const models = yield* options.models ?? Effect.succeed([]);
+      const native = orchestratorSelection(modelSelection, models, options.executorSettings ?? {});
+      if (native) {
+        const { preset, planner, executor } = native;
+        if (!preset || !planner || !executor) {
+          return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+            "The selected Antigravity planner or executor level is unavailable. Refresh models or change the executor in Providers.",
+          );
+        }
+        const mode =
+          runtimePolicy.interactionMode === "plan"
+            ? "plan"
+            : runtimePolicy.sandboxPolicy !== undefined ||
+                (runtimePolicy.approvalPolicy !== undefined &&
+                  runtimePolicy.approvalPolicy !== "never")
+              ? "approval-required"
+              : runtimePolicy.runtimeMode;
+        nativeTurns.set(runtime, {
+          preset,
+          planner,
+          executor,
+          mode,
+          sessionId: startResult.sessionId,
+        });
+        return modelSelection.model;
+      }
+      nativeTurns.delete(runtime);
       const defaultModel = yield* options.defaultModel;
       const appliedModel = yield* applyAntigravityAcpModelSelection({
         runtime,
@@ -494,7 +569,7 @@ export function makeAntigravityAcpAdapterFlavor(
         runtime,
         modelSelection,
         appliedModel,
-        models: yield* options.models ?? Effect.succeed([]),
+        models,
       });
       return appliedModel;
     }),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { TrimmedString } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import { makeProviderSettingsSchema } from "@t3tools/contracts/settings";
+import { AntigravitySettings, makeProviderSettingsSchema } from "@t3tools/contracts/settings";
 import { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import * as Schema from "effect/Schema";
 import { sourceControlClients } from "./sourceControlClients.ts";
@@ -10,12 +10,59 @@ import { providerClients } from "./providerClients.ts";
 import {
   deriveProviderSettingsFields,
   nextProviderConfigWithFieldValue,
+  readSelectValue,
   reconcileRowsDraft,
   seedRowsDraft,
   toCommandArgumentRows,
 } from "./providerSettingsForm.ts";
 
 describe("ProviderSettingsForm helpers", () => {
+  it("saves Antigravity executor selections and clears incompatible or automatic choices", () => {
+    const driver = providerClients.get(ProviderDriverKind.make("antigravity"))!;
+    const fields = (config: unknown) => deriveProviderSettingsFields(driver, config);
+    const decode = Schema.decodeUnknownSync(AntigravitySettings);
+    const legacyConfig = decode({});
+    const model = fields(legacyConfig).find((field) => field.key === "executorModel")!;
+    const thinking = fields(legacyConfig).find((field) => field.key === "executorThinkingLevel")!;
+    expect(legacyConfig).not.toHaveProperty("executorModel");
+    expect(legacyConfig).not.toHaveProperty("executorThinkingLevel");
+    expect(model.options).toEqual([
+      { value: "", label: "Automatic" },
+      { value: "gemini-helium", label: "Helium" },
+      { value: "gemini-4-hydrogen", label: "Hydrogen" },
+      { value: "gemini-4-neon", label: "Neon" },
+      { value: "claude-sonnet-5-5", label: "Sonnet" },
+    ]);
+    expect(readSelectValue(legacyConfig, model.key, model.options)).toBe("");
+    expect(readSelectValue(legacyConfig, thinking.key, thinking.options)).toBe("");
+    expect(thinking.options?.map(({ value }) => value)).toEqual([
+      "",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+
+    const neon = nextProviderConfigWithFieldValue({}, model, "gemini-4-neon");
+    const explicit = nextProviderConfigWithFieldValue(neon, thinking, "xhigh");
+    expect(decode(explicit)).toMatchObject({
+      executorModel: "gemini-4-neon",
+      executorThinkingLevel: "xhigh",
+    });
+
+    const sonnet = nextProviderConfigWithFieldValue(explicit, model, "claude-sonnet-5-5");
+    expect(sonnet).toEqual({ executorModel: "claude-sonnet-5-5" });
+    const sonnetThinking = fields(sonnet).find((field) => field.key === thinking.key)!;
+    expect(sonnetThinking.options?.map(({ value }) => value)).toEqual([
+      "",
+      "low",
+      "medium",
+      "high",
+    ]);
+    expect(nextProviderConfigWithFieldValue(explicit, thinking, "")).toEqual(neon);
+    expect(nextProviderConfigWithFieldValue(sonnet, model, "")).toBeUndefined();
+  });
+
   it("links the Bitbucket API token description to token creation with the required scopes", () => {
     const settingsSchema = sourceControlClients.get("bitbucket").settings;
     if (settingsSchema === undefined) throw new Error("Bitbucket has no settings schema");

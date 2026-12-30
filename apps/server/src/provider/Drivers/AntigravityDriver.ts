@@ -79,6 +79,11 @@ import {
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
 import type { AntigravityAcpRuntimeInput } from "../acp/AntigravityAcpSupport.ts";
+import {
+  orchestratorSelection,
+  runOrchestrator,
+  type NativeTurn,
+} from "../acp/AntigravityOrchestrator.ts";
 import { makeAntigravitySessionShell } from "../acp/AntigravitySessionShell.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import { makeSharedAcpProcesses } from "@t3tools/provider-acp/server/SharedAcpProcess";
@@ -919,6 +924,17 @@ export const AntigravityDriver: ProviderDriver<
       return {
         ...runtime,
         profileMcpLogFile: sharedLogFile,
+        runOrchestrator: (turn: NativeTurn) =>
+          runOrchestrator(turn, {
+            executable: executable.executablePath,
+            cwd: input.cwd,
+            profile: profileDirectory,
+            env: spawn.env ?? processEnvironment,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          ),
         setMode: (modeId: string) =>
           runtime.getModeState.pipe(
             Effect.flatMap((modeState) =>
@@ -1334,7 +1350,15 @@ export const AntigravityDriver: ProviderDriver<
             },
           })),
         ),
-      planSelectionTransition: (transition) => Effect.succeed(acpSelectionTransition(transition)),
+      // A standalone turn advances the conversation on disk while ACP still has
+      // its earlier snapshot. Reopen it before handing the next prompt back to ACP.
+      planSelectionTransition: (transition) =>
+        Effect.map(models, (catalog) =>
+          orchestratorSelection(transition.current, catalog, settings) &&
+          !orchestratorSelection(transition.target, catalog, settings)
+            ? { type: "restart_session" as const }
+            : acpSelectionTransition(transition),
+        ),
       loadModule: () =>
         Promise.all([
           import("../../orchestration-v2/Adapters/AntigravityAdapter.ts"),
@@ -1348,6 +1372,7 @@ export const AntigravityDriver: ProviderDriver<
         return yield* makeAntigravityAdapter({
           instanceId,
           selfInvocation,
+          executorSettings: settings,
           environment: processEnvironment,
           makeRuntime: (input) => makeRuntime(input, { shareProcess: true }),
           withProcess: authFlow.withProcess,

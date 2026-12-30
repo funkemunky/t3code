@@ -174,7 +174,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
   // Ends with the vendor CLI folder, so the driver appends nothing whatever the host PATH holds.
-  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${baseEnv.HOME?.trim() || (yield* HostProcess.HomeDirectory)}/.local/bin`;
+  const instanceHome =
+    options.environment?.find(({ name }) => name === "HOME")?.value ||
+    baseEnv.HOME?.trim() ||
+    (yield* HostProcess.HomeDirectory);
+  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${instanceHome}/.local/bin`;
 
   const agentExecutables = new Set<string>();
   const makeExecutable = Effect.fn("AntigravityDriverTest.makeExecutable")(function* (
@@ -478,7 +482,9 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
     "refreshes the selected executable and limits form capabilities to chat",
     () =>
       Effect.gen(function* () {
-        const h = yield* makeHarness();
+        // A developer's global MCP servers disable text generation.
+        const fakeHome = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+        const h = yield* makeHarness({ environment: [{ name: "HOME", value: fakeHome }] });
         yield* h.refresh();
         const snapshot = yield* h.instance.snapshot.getSnapshot;
         expect(snapshot.status).toBe("ready");

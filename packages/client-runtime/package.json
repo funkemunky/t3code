@@ -80,6 +80,7 @@
     "./workflows": "./src/workflows.ts",
     "./locales": "./src/locales.ts",
     "./model-search": "./src/modelSearch.ts",
+    "./antigravity-orchestrator-models": "./src/antigravityOrchestratorModels.ts",
     "./speech-model-search": "./src/speechModelSearch.ts",
     "./upload-progress": "./src/uploadProgress.ts",
     "./lone-video-frame": "./src/loneVideoFrame.ts",

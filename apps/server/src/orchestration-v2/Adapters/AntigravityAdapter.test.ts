@@ -404,6 +404,10 @@ const makeAgyProfile = Effect.fn("makeAgyProfile")(function* (prefix = "t3-agy-"
 });
 
 interface OpenAgyOptions {
+  readonly runOrchestrator?: Effect.Success<
+    ReturnType<AntigravityAdapterOptions["makeRuntime"]>
+  >["runOrchestrator"];
+  readonly executorSettings?: AntigravityAdapterOptions["executorSettings"];
   readonly instanceId?: ProviderInstanceId;
   readonly threadId?: ThreadId;
   readonly cwd?: string;
@@ -444,6 +448,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     selfInvocation,
     withProcess: (_stop, task) => task,
     defaultModel: Effect.undefined,
+    ...(options.executorSettings ? { executorSettings: options.executorSettings } : {}),
     models:
       options.models ??
       Effect.succeed([
@@ -496,7 +501,10 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
         });
         controllers.push(fake.controller);
         yield* Effect.addFinalizer(() => fake.controller.close());
-        return fake.attach(runtimeInput);
+        return {
+          ...fake.attach(runtimeInput),
+          ...(options.runOrchestrator ? { runOrchestrator: options.runOrchestrator } : {}),
+        };
       }),
   };
 
@@ -3479,6 +3487,58 @@ describe("AntigravityAdapter work after the prompt ends", () => {
 });
 
 describe("AntigravityAdapter executed model", () => {
+  it.effect("runs the selected native planner and executor in the same session across turns", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("antigravity-test");
+      const roles: string[][] = [];
+      const agy = yield* openAgyHarness({
+        instanceId,
+        modelSelection: {
+          instanceId,
+          model: "t3-orchestrator-claude-opus-5-5",
+          options: [{ id: "thought_level", value: "medium" }],
+        },
+        executorSettings: { executorModel: "gemini-helium", executorThinkingLevel: "low" },
+        models: Effect.succeed(
+          ["gemini-pro-orchestrator-neon", "claude-opus-5-5", "gemini-helium"].map((slug) => ({
+            slug,
+            name: slug,
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thinking",
+                  type: "select" as const,
+                  role: "reasoning" as const,
+                  options: [
+                    { id: "medium", label: "Medium" },
+                    { id: "low", label: "Low" },
+                  ],
+                },
+              ],
+            },
+          })),
+        ),
+        runOrchestrator: Effect.fnUntraced(function* (turn) {
+          roles.push([turn.sessionId, turn.preset, turn.planner, turn.executor]);
+          yield* turn.update({ sessionId: turn.sessionId, update: u.msg("OK") });
+          return END_TURN;
+        }),
+      });
+      for (const message of ["first", "second"]) {
+        assert.equal((yield* agy.thread.turn(message)).terminal.status, "completed");
+      }
+      const expected = [
+        SESSION_ID,
+        "gemini-pro-orchestrator-neon",
+        "claude-opus-5-5-medium",
+        "gemini-helium-low",
+      ];
+      assert.deepEqual(roles, [expected, expected]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("records the model agy's transcript reports on the completed provider turn", () =>
     Effect.gen(function* () {
       const profile = yield* makeAgyProfile("t3-agy-model-");

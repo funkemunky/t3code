@@ -39,6 +39,13 @@ export interface ProviderSettingsFieldModel {
   readonly accepts?: ((value: string) => boolean) | undefined;
 
   readonly options?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
+  readonly invalidatedOptions?:
+    | ReadonlyArray<{
+        readonly field: string;
+        readonly value: string;
+        readonly when: string;
+      }>
+    | undefined;
 }
 
 function titleizeFieldKey(key: string): string {
@@ -104,6 +111,8 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["API key", msg("API key")],
   ["Google Cloud project", msg("Google Cloud project")],
   ["Google Cloud region", msg("Google Cloud region")],
+  ["Executor model", msg("Executor model")],
+  ["Executor thinking level", msg("Executor thinking level")],
   ["Agent source", msg("Agent source")],
   ["Agent ID", msg("Agent ID")],
   ["Server URL", msg("Server URL")],
@@ -131,6 +140,14 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Gemini or Vertex AI express key.", msg("Gemini or Vertex AI express key.")],
   ["The project's ID, not its name.", msg("The project's ID, not its name.")],
   ["Needed together with the project.", msg("Needed together with the project.")],
+  [
+    "The model that carries out Orchestrator tasks.",
+    msg("The model that carries out Orchestrator tasks."),
+  ],
+  [
+    "Available levels depend on the executor model.",
+    msg("Available levels depend on the executor model."),
+  ],
   ["From the ACP Registry, such as devin.", msg("From the ACP Registry, such as devin.")],
   ["Runs instead of the registry's program.", msg("Runs instead of the registry's program.")],
   ["ID of a sign-in method the agent offers.", msg("ID of a sign-in method the agent offers.")],
@@ -185,6 +202,10 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Before the cache expires (beta)", msg("Before the cache expires (beta)")],
   ["Never", msg({ context: "option, never compact idle threads" })`Never`],
   ["Use default", msg("Use default")],
+  ["Low", msg("Low")],
+  ["Medium", msg("Medium")],
+  ["High", msg("High")],
+  ["Extra High", msg("Extra High")],
   ["Google account", msg("Google account")],
   ["Gemini API key", msg("Gemini API key")],
   ["Local command", msg("Local command")],
@@ -232,12 +253,12 @@ export function deriveProviderSettingsFields(
   const entries = Object.keys(definition.settingsSchema.fields).map((key, index) => ({
     key,
     order: orderedKeys.get(key) ?? orderFallbackOffset + index,
+    annotation: readProviderSettingsFormAnnotation(definition.settingsSchema.fields[key]!),
   }));
   return entries
     .sort((left, right) => left.order - right.order)
-    .flatMap(({ key }) => {
+    .flatMap(({ key, annotation: formAnnotation }) => {
       const fieldSchema = definition.settingsSchema.fields[key]!;
-      const formAnnotation = readProviderSettingsFormAnnotation(fieldSchema);
       if (formAnnotation.hidden) return [];
       const visibleWhen = formAnnotation.visibleWhen;
       const controller =
@@ -299,10 +320,21 @@ export function deriveProviderSettingsFields(
           accepts: fieldAcceptsString(fieldSchema),
           ...(formAnnotation.control === "select" && formAnnotation.options
             ? {
-                options: formAnnotation.options.map((option) => ({
-                  ...option,
-                  label: packageFieldText(option.label, resolve),
-                })),
+                options: formAnnotation.options
+                  .filter(
+                    ({ unavailableWhen }) =>
+                      unavailableWhen === undefined ||
+                      readProviderConfigString(value, unavailableWhen.field) !==
+                        unavailableWhen.value,
+                  )
+                  .map(({ value, label }) => ({ value, label: packageFieldText(label, resolve) })),
+                invalidatedOptions: entries.flatMap(({ key: otherKey, annotation }) =>
+                  (annotation.options ?? []).flatMap(({ value, unavailableWhen }) =>
+                    unavailableWhen?.field === key
+                      ? [{ field: otherKey, value, when: unavailableWhen.value }]
+                      : [],
+                  ),
+                ),
               }
             : {}),
         } satisfies ProviderSettingsFieldModel,
@@ -414,6 +446,11 @@ export function nextProviderConfigWithFieldValue(
     delete base[field.key];
   } else if (field.accepts?.(value) !== false) {
     base[field.key] = value;
+    for (const option of field.invalidatedOptions ?? []) {
+      if (option.when === value && base[option.field] === option.value) {
+        delete base[option.field];
+      }
+    }
   }
   return Object.keys(base).length > 0 ? base : undefined;
 }

@@ -615,6 +615,7 @@ export interface AcpAdapterFlavor {
    */
   readonly cancelResumedSessionBeforeRestartContinuation?: boolean;
   readonly applyModelSelection?: (input: {
+    readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
     readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
     readonly startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult;
     readonly modelSelection: ModelSelection;
@@ -10762,6 +10763,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (flavor.applyModelSelection !== undefined) {
             const applied = yield* flavor
               .applyModelSelection({
+                runtimePolicy,
                 runtime,
                 startResult,
                 modelSelection,

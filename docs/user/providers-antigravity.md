@@ -32,6 +32,8 @@ API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Goog
 ## Models, planning, and goals
 
 - Models (including Claude and GPT when included in your plan) and thinking levels come from your Antigravity account.
+- Open **Orchestrator** in the model picker and select a planner. Set its thinking level in the composer. In **Settings → Providers → Antigravity**, select **Executor model** and **Executor thinking level** for that account. Choose **Automatic** to use the default. Refresh models after upgrading if the planner list is incomplete.
+- Custom Orchestrator turns use the standalone `agy` CLI with the same conversation and sign-in. Use text prompts and **Auto** for edits. The CLI declines actions requiring an interactive approval. Attachments, mid-turn steering, and T3’s session MCP tools require a regular ACP model.
 - Use `/plan` for planning, `/compact` to summarize (if supported by your runtime), or `/clear` for a fresh session.
 - **Edit from here** starts a fresh Antigravity session with the kept conversation history.
 - **Native goals**: Send `/goal <objective>` when supported by your runtime. Use **Stop** to interrupt, then tell Antigravity to stop pursuing it before starting new work (`pause`/`resume`/`clear` are not supported).

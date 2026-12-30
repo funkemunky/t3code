@@ -497,6 +497,43 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
+  it.effect("offers the planner's own effort choices before the first model refresh", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      const options = [
+        { value: "gemini-4-neon", name: "Gemini Neon" },
+        { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      ];
+      yield* harness.provider.onSessionStarted({
+        ...started,
+        sessionSetupResult: {
+          sessionId: "session-fresh",
+          configOptions: [{ ...modelConfig, currentValue: "gemini-4-neon", options }],
+          models: {
+            currentModelId: "gemini-4-neon-high",
+            availableModels: [
+              "gemini-4-neon-high",
+              "gemini-pro-orchestrator-neon",
+              "claude-opus-5-5-medium",
+              "claude-opus-5-5-high",
+            ].map((modelId) => ({ modelId, name: modelId })),
+          },
+        },
+      });
+      const snapshot = yield* harness.provider.snapshot.getSnapshot;
+      const opus = snapshot.models.find(
+        (model) => model.slug === "t3-orchestrator-claude-opus-5-5",
+      );
+      expect(opus?.capabilities?.optionDescriptors?.[0]).toMatchObject({
+        id: "thought_level",
+        currentValue: "high",
+        options: [{ id: "medium" }, { id: "high" }],
+      });
+    }),
+  );
+
   it.effect(
     "does not let live session thinking-level or model changes overwrite catalog defaults",
     () =>

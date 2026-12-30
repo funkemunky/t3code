@@ -52,7 +52,8 @@ import {
   withUsageAccess,
 } from "@t3tools/provider-core/server/usageLimits";
 
-import { antigravityThinkingConfig } from "./acp/AntigravityConfig.ts";
+import { withOrchestratorPlanners } from "./acp/AntigravityOrchestrator.ts";
+import { antigravityModelOptions, antigravityThinkingConfig } from "./acp/AntigravityConfig.ts";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
@@ -184,31 +185,33 @@ export function buildAntigravityModelsFromSession(
   const seen = new Set<string>();
   // The agent can list two IDs under one name; label the later ones so the picker tells them apart.
   const names = new Set<string>();
-  return entries.flatMap((entry): ServerProviderModel[] => {
-    if (!entry.value.trim() || seen.has(entry.value)) return [];
-    seen.add(entry.value);
-    const baseName = entry.name.trim() ? entry.name : entry.value;
-    const name = names.has(baseName) ? `${baseName} (${entry.value})` : baseName;
-    names.add(baseName);
-    const observed =
-      authoritative && entry.value === currentValue
-        ? (currentThinking ?? null)
-        : thinkingLevels.get(entry.value);
-    return [
-      {
-        slug: entry.value,
-        name,
-        isCustom: false,
-        ...(options?.supportsAudioInput ? { supportsAudioInput: true } : {}),
-        ...(entry.value === defaultModel
-          ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] }
-          : {}),
-        // Levels differ per model. The registry keeps cached levels for a model reported without
-        // any, and a cached default for one learned from a live session.
-        capabilities: thinkingCapabilities(observed),
-      },
-    ];
-  });
+  return withOrchestratorPlanners(
+    entries.flatMap((entry): ServerProviderModel[] => {
+      if (!entry.value.trim() || seen.has(entry.value)) return [];
+      seen.add(entry.value);
+      const baseName = entry.name.trim() ? entry.name : entry.value;
+      const name = names.has(baseName) ? `${baseName} (${entry.value})` : baseName;
+      names.add(baseName);
+      const observed =
+        authoritative && entry.value === currentValue
+          ? (currentThinking ?? null)
+          : thinkingLevels.get(entry.value);
+      return [
+        {
+          slug: entry.value,
+          name,
+          isCustom: false,
+          ...(options?.supportsAudioInput ? { supportsAudioInput: true } : {}),
+          ...(entry.value === defaultModel
+            ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] }
+            : {}),
+          // Levels differ per model. The registry keeps cached levels for a model reported without
+          // any, and a cached default for one learned from a live session.
+          capabilities: thinkingCapabilities(observed),
+        },
+      ];
+    }),
+  );
 }
 
 function nativeCommands(
@@ -651,6 +654,30 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const supportsAudioInput =
       started.initializeResult.agentCapabilities?.promptCapabilities?.audio === true;
     if (fresh && modelSlug) defaultModelSlug = modelSlug;
+    // A cold session advertises every effort-qualified ID in models, but only
+    // the active family's thinking control in configOptions.
+    const variants = started.sessionSetupResult.models?.availableModels ?? [];
+    if (variants.some(({ modelId }) => modelId.startsWith("gemini-pro-orchestrator"))) {
+      const levels = ["low", "medium", "high", "xhigh", "max"];
+      const ids = new Set(variants.map(({ modelId }) => modelId));
+      for (const family of antigravityModelOptions(
+        started.sessionSetupResult.configOptions ?? [],
+      )) {
+        const offered = levels.filter((level) => ids.has(`${family.value}-${level}`));
+        if (!offered.length || thinkingLevels.get(family.value)) continue;
+        thinkingLevels.set(family.value, {
+          id: "thought_level",
+          name: "Thinking Level",
+          category: "thought_level",
+          type: "select",
+          currentValue: offered.includes("high") ? "high" : offered.at(-1),
+          options: offered.map((value) => ({
+            value,
+            name: value === "xhigh" ? "Extra" : value.charAt(0).toUpperCase() + value.slice(1),
+          })),
+        });
+      }
+    }
     observeThinkingLevels(started.sessionSetupResult.configOptions, authoritative);
     const before = yield* SubscriptionRef.get(metadata);
     const supportsTextGeneration = yield* options.supportsTextGeneration;

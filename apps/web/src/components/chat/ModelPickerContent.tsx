@@ -14,6 +14,10 @@ import {
   providerUpdateChannelLags,
 } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
+import {
+  ANTIGRAVITY_ORCHESTRATOR_NAME,
+  antigravityOrchestratorPlannerName,
+} from "@t3tools/client-runtime/antigravity-orchestrator-models";
 import { useNavigate } from "@tanstack/react-router";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
@@ -82,6 +86,7 @@ type ModelPickerItem = {
   name: string;
   shortName?: string;
   subProvider?: string;
+  orchestratorPlannerName?: string;
   badge?: "new";
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
@@ -489,12 +494,18 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           : [],
       ),
   );
-  // The thread's backend opens expanded, so its models show without a click.
+  const activePickerGroup =
+    activeModel &&
+    activeEntry &&
+    antigravityOrchestratorPlannerName(activeEntry.driverKind, activeModel)
+      ? ANTIGRAVITY_ORCHESTRATOR_NAME
+      : activeModel?.subProvider;
+  // Open the group containing the thread's current model.
   const [expandedSubProviderKeys, setExpandedSubProviderKeys] = useState(
     () =>
       new Set<string>(
-        activeModel?.subProvider
-          ? [modelPickerSubProviderSectionKey(props.activeInstanceId, activeModel.subProvider)]
+        activePickerGroup
+          ? [modelPickerSubProviderSectionKey(props.activeInstanceId, activePickerGroup)]
           : [],
       ),
   );
@@ -620,11 +631,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           continue;
         }
         seenKeys.add(key);
+        const orchestratorPlannerName = antigravityOrchestratorPlannerName(entry.driverKind, model);
         out.push({
           slug: model.slug,
           name: model.name,
           ...(model.shortName ? { shortName: model.shortName } : {}),
           ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+          ...(orchestratorPlannerName ? { orchestratorPlannerName } : {}),
           ...(model.badge ? { badge: model.badge } : {}),
           ...(model.isLegacy ? { isLegacy: true } : {}),
           ...(model.notice ? { notice: model.notice } : {}),
@@ -644,12 +657,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return out;
   })();
 
+  const orchestratorInstances = new Set(
+    flatModels.filter((model) => model.orchestratorPlannerName).map((model) => model.instanceId),
+  );
   const subProvidersByInstance = new Map(
-    instanceEntries.flatMap((entry) =>
-      entry.snapshot.subProviders?.length
-        ? [[entry.instanceId, entry.snapshot.subProviders] as const]
-        : [],
-    ),
+    instanceEntries.flatMap((entry) => {
+      const subProviders = entry.snapshot.subProviders ?? [];
+      const pickerGroups =
+        orchestratorInstances.has(entry.instanceId) &&
+        !subProviders.some((subProvider) => subProvider.name === ANTIGRAVITY_ORCHESTRATOR_NAME)
+          ? [...subProviders, { name: ANTIGRAVITY_ORCHESTRATOR_NAME }]
+          : subProviders;
+      return pickerGroups.length ? [[entry.instanceId, pickerGroups] as const] : [];
+    }),
   );
   const isLocked = lockedProvider !== null;
   const isSearching = searchQuery.trim().length > 0;
@@ -775,18 +795,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     };
   })();
 
-  // A provider whose models run on several backends, such as fx, lists each
-  // backend as a collapsible heading. Search and Favorites stay flat.
+  // Provider backends and Antigravity's Orchestrator choices use collapsible headings.
   const subProviderSections = (() => {
     const subProviders =
       isSearching || selectedInstanceId === "favorites"
         ? undefined
         : subProvidersByInstance.get(selectedInstanceId);
     if (!subProviders || selectedInstanceId === "favorites") return null;
-    const { ungrouped, groups } = groupModelsBySubProvider(
-      filteredModels,
-      subProviders,
-      (model) => model.subProvider,
+    const { ungrouped, groups } = groupModelsBySubProvider(filteredModels, subProviders, (model) =>
+      model.orchestratorPlannerName ? ANTIGRAVITY_ORCHESTRATOR_NAME : model.subProvider,
     );
     return {
       ungrouped,
@@ -1195,6 +1212,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 const subProviderSection = subProviderSectionByKey.get(modelKey);
                 if (subProviderSection) {
                   const unavailable = subProviderSection.unavailableReason !== undefined;
+                  const activePlanner = subProviderSection.models.find(
+                    (model) =>
+                      model.orchestratorPlannerName &&
+                      model.instanceId === props.activeInstanceId &&
+                      model.slug === activeModelSlug,
+                  )?.orchestratorPlannerName;
                   return (
                     <ComboboxItem
                       hideIndicator
@@ -1216,7 +1239,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                           ) : null}
                         </div>
                         <div className="mt-1 text-xs font-normal leading-snug text-muted-foreground">
-                          {subProviderSection.unavailableReason ??
+                          {activePlanner ??
+                            subProviderSection.unavailableReason ??
                             gt`${plural(
                               { count: subProviderSection.models.length },
                               {
@@ -1243,12 +1267,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 }
                 const disabledReason =
                   getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
+                const plannerName = subProviderSections ? model.orchestratorPlannerName : undefined;
                 return (
                   <ModelListRow
                     key={modelKey}
                     index={index}
                     slug={model.slug}
-                    name={model.name}
+                    name={plannerName ?? model.name}
                     subProvider={model.subProvider}
                     showSubProvider={
                       model.subProvider === undefined ||
